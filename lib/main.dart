@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +13,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:web_socket_channel/io.dart';
 
 const apiKey = String.fromEnvironment('GEMINI_API_KEY');
+const apiKey2 = String.fromEnvironment('GEMINI_API_KEY2');
+const downloadsChannel = MethodChannel('downloads');
 
 void main() => runApp(const MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -92,13 +95,21 @@ class _HomePageState extends State<HomePage> {
   Future<void> saveAudio() async {
     if (lastAudio == null) return;
     final folder = await saveDir();
-    final name = 'صوت_${DateTime.now().millisecondsSinceEpoch}.$lastExt';
+    final name = 'voice_${DateTime.now().millisecondsSinceEpoch}.$lastExt';
     await File('${folder.path}/$name').writeAsBytes(lastAudio!);
+    var msg = 'اتحفظ في التنزيلات، فولدر Y-Studio';
+    try {
+      await downloadsChannel.invokeMethod('save', {
+        'name': name,
+        'bytes': lastAudio,
+        'mime': lastExt == 'mp3' ? 'audio/mpeg' : 'audio/wav',
+      });
+    } catch (e) {
+      msg = 'اتحفظ جوه التطبيق بس، التنزيلات رفضت: $e';
+    }
     await loadSaved();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('اتحفظ جوه التطبيق تحت')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
   }
 
@@ -111,36 +122,38 @@ class _HomePageState extends State<HomePage> {
             : 'بصوت طبيعي';
     final prompt =
         'اتكلم $dialect، $pitchText، وبأسلوب $style. قول النص ده بس من غير أي كلام زيادة: $text';
-    final res = await http.post(
-      Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent'),
-      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
-      body: jsonEncode({
-        'contents': [
-          {
-            'parts': [
-              {'text': prompt}
-            ]
-          }
-        ],
-        'generationConfig': {
-          'responseModalities': ['AUDIO'],
-          'speechConfig': {
-            'voiceConfig': {
-              'prebuiltVoiceConfig': {'voiceName': geminiVoice}
+    final keys = [apiKey, apiKey2].where((k) => k.isNotEmpty).toList();
+    for (final key in keys) {
+      final res = await http.post(
+        Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent'),
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+        body: jsonEncode({
+          'contents': [
+            {
+              'parts': [
+                {'text': prompt}
+              ]
+            }
+          ],
+          'generationConfig': {
+            'responseModalities': ['AUDIO'],
+            'speechConfig': {
+              'voiceConfig': {
+                'prebuiltVoiceConfig': {'voiceName': geminiVoice}
+              }
             }
           }
-        }
-      }),
-    );
-    if (res.statusCode == 429) {
-      throw Exception('خلصت حد النهاردة المجاني، حول على Edge');
+        }),
+      );
+      if (res.statusCode == 429) continue;
+      if (res.statusCode != 200) throw Exception(res.body);
+      final data = jsonDecode(res.body);
+      final b64 =
+          data['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+      return makeWav(base64Decode(b64));
     }
-    if (res.statusCode != 200) throw Exception(res.body);
-    final data = jsonDecode(res.body);
-    final b64 =
-        data['candidates'][0]['content']['parts'][0]['inlineData']['data'];
-    return makeWav(base64Decode(b64));
+    throw Exception('المفتاحين خلصوا حد النهاردة، حول على Edge');
   }
 
   String randomHex(int n) {
@@ -367,7 +380,7 @@ class _HomePageState extends State<HomePage> {
           OutlinedButton.icon(
             onPressed: lastAudio == null ? null : saveAudio,
             icon: const Icon(Icons.download),
-            label: const Text('حفظ الصوت على الجهاز'),
+            label: const Text('حفظ في التنزيلات'),
           ),
           const SizedBox(height: 24),
           const Text('الأصوات المحفوظة',
