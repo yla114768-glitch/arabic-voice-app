@@ -32,7 +32,7 @@ jobs:
         run: sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
 
       - name: Add packages
-        run: flutter pub add http audioplayers path_provider share_plus
+        run: flutter pub add http audioplayers path_provider share_plus crypto web_socket_channel
 
       - name: Build APK
         run: flutter build apk --release --split-per-abi --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
