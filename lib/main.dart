@@ -98,7 +98,7 @@ class _HomePageState extends State<HomePage> {
 
       final res = await http.post(
         Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent'),
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent'),
         headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
         body: jsonEncode({
           'contents': [
@@ -119,6 +119,9 @@ class _HomePageState extends State<HomePage> {
         }),
       );
 
+      if (res.statusCode == 429) {
+        throw Exception('خلصت حد النهاردة المجاني، جرب بكرة');
+      }
       if (res.statusCode != 200) throw Exception(res.body);
       final data = jsonDecode(res.body);
       final b64 =
