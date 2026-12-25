@@ -28,6 +28,9 @@ jobs:
           mkdir -p lib
           git checkout lib/main.dart
 
+      - name: Add internet permission
+        run: sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+
       - name: Add packages
         run: flutter pub add http audioplayers path_provider share_plus
 
