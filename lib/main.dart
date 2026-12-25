@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:web_socket_channel/io.dart';
 
 const apiKey = String.fromEnvironment('GEMINI_API_KEY');
 
@@ -23,15 +27,18 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final controller = TextEditingController();
   final player = AudioPlayer();
+  bool useEdge = false;
   bool egyptian = true;
   bool loading = false;
-  double pitch = 0;
+  bool playing = false;
+  double pitch = 0; // -50 تخين ، 50 رفيع
   double speed = 1;
-  Uint8List? lastWav;
+  Uint8List? lastAudio;
+  String lastExt = 'wav';
   List<File> saved = [];
 
-  String voice = 'Kore';
-  final voices = {
+  String geminiVoice = 'Kore';
+  final geminiVoices = {
     'Kore': 'ست هادية',
     'Puck': 'شاب',
     'Charon': 'راجل تخين',
@@ -42,6 +49,18 @@ class _HomePageState extends State<HomePage> {
     'Zephyr': 'ست خفيفة',
   };
 
+  String edgeVoice = 'ar-EG-SalmaNeural';
+  final edgeVoices = {
+    'ar-EG-SalmaNeural': 'سلمى، مصري',
+    'ar-EG-ShakirNeural': 'شاكر، مصري',
+    'ar-SA-ZariyahNeural': 'زارية، سعودي',
+    'ar-SA-HamedNeural': 'حامد، سعودي',
+    'ar-AE-FatimaNeural': 'فاطمة، إماراتي',
+    'ar-AE-HamdanNeural': 'حمدان، إماراتي',
+    'ar-JO-SanaNeural': 'سنا، أردني',
+    'ar-LB-LaylaNeural': 'ليلى، لبناني',
+  };
+
   String style = 'عادي';
   final styles = ['عادي', 'فرحان', 'حزين', 'غضبان', 'بيهمس', 'مذيع أخبار', 'بيحكي قصة'];
 
@@ -49,6 +68,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     loadSaved();
+    player.onPlayerComplete.listen((_) => setState(() => playing = false));
   }
 
   Future<Directory> saveDir() async {
@@ -63,17 +83,17 @@ class _HomePageState extends State<HomePage> {
     final files = folder
         .listSync()
         .whereType<File>()
-        .where((f) => f.path.endsWith('.wav'))
+        .where((f) => f.path.endsWith('.wav') || f.path.endsWith('.mp3'))
         .toList()
       ..sort((a, b) => b.path.compareTo(a.path));
     if (mounted) setState(() => saved = files);
   }
 
   Future<void> saveAudio() async {
-    if (lastWav == null) return;
+    if (lastAudio == null) return;
     final folder = await saveDir();
-    final name = 'صوت_${DateTime.now().millisecondsSinceEpoch}.wav';
-    await File('${folder.path}/$name').writeAsBytes(lastWav!);
+    final name = 'صوت_${DateTime.now().millisecondsSinceEpoch}.$lastExt';
+    await File('${folder.path}/$name').writeAsBytes(lastAudio!);
     await loadSaved();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -82,54 +102,128 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<Uint8List> geminiTts(String text) async {
+    final dialect = egyptian ? 'باللهجة المصرية' : 'بالعربية الفصحى';
+    final pitchText = pitch < -10
+        ? 'بصوت تخين وعميق'
+        : pitch > 10
+            ? 'بصوت رفيع وخفيف'
+            : 'بصوت طبيعي';
+    final prompt =
+        'اتكلم $dialect، $pitchText، وبأسلوب $style. قول النص ده بس من غير أي كلام زيادة: $text';
+    final res = await http.post(
+      Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent'),
+      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
+      body: jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt}
+            ]
+          }
+        ],
+        'generationConfig': {
+          'responseModalities': ['AUDIO'],
+          'speechConfig': {
+            'voiceConfig': {
+              'prebuiltVoiceConfig': {'voiceName': geminiVoice}
+            }
+          }
+        }
+      }),
+    );
+    if (res.statusCode == 429) {
+      throw Exception('خلصت حد النهاردة المجاني، حول على Edge');
+    }
+    if (res.statusCode != 200) throw Exception(res.body);
+    final data = jsonDecode(res.body);
+    final b64 =
+        data['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+    return makeWav(base64Decode(b64));
+  }
+
+  String uuid() {
+    final r = Random();
+    String h(int n) =>
+        List.generate(n, (_) => r.nextInt(16).toRadixString(16)).join();
+    return '${h(8)}-${h(4)}-4${h(3)}-a${h(3)}-${h(12)}';
+  }
+
+  String secMsGec() {
+    const token = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+    var ticks =
+        (DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 + 11644473600) *
+            10000000;
+    ticks = ticks - (ticks % 3000000000);
+    return sha256.convert(utf8.encode('$ticks$token')).toString().toUpperCase();
+  }
+
+  Future<Uint8List> edgeTts(String text) async {
+    const token = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+    final url = 'wss://speech.platform.bing.com/consumer/speech/synthesize/'
+        'readaloud/edge/v1?TrustedClientToken=$token'
+        '&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=1-143.0.3650.75';
+    final channel = IOWebSocketChannel.connect(Uri.parse(url), headers: {
+      'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+    });
+    final id = uuid().replaceAll('-', '');
+    final date = DateTime.now().toUtc().toIso8601String();
+    channel.sink.add('X-Timestamp:$date\r\n'
+        'Content-Type:application/json; charset=utf-8\r\n'
+        'Path:speech.config\r\n\r\n'
+        '{"context":{"synthesis":{"audio":{"metadataoptions":'
+        '{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},'
+        '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}');
+    final safe = text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+    final pitchHz = pitch.round();
+    final rate = ((speed - 1) * 100).round();
+    final ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+        "xml:lang='ar-EG'><voice name='$edgeVoice'>"
+        "<prosody pitch='${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz' "
+        "rate='${rate >= 0 ? '+' : ''}$rate%'>$safe</prosody></voice></speak>";
+    channel.sink.add('X-RequestId:$id\r\n'
+        'Content-Type:application/ssml+xml\r\n'
+        'X-Timestamp:$date\r\n'
+        'Path:ssml\r\n\r\n$ssml');
+
+    final audio = BytesBuilder();
+    await for (final msg in channel.stream) {
+      if (msg is String) {
+        if (msg.contains('Path:turn.end')) break;
+      } else if (msg is List<int>) {
+        final bytes = Uint8List.fromList(msg);
+        if (bytes.length < 2) continue;
+        final headerLen = (bytes[0] << 8) | bytes[1];
+        final header = utf8.decode(bytes.sublist(2, 2 + headerLen));
+        if (header.contains('Path:audio')) {
+          audio.add(bytes.sublist(2 + headerLen));
+        }
+      }
+    }
+    await channel.sink.close();
+    if (audio.isEmpty) throw Exception('Edge مرجعش صوت، جرب تاني');
+    return audio.toBytes();
+  }
+
   Future<void> speak() async {
     final text = controller.text.trim();
     if (text.isEmpty || loading) return;
     setState(() => loading = true);
     try {
-      final dialect = egyptian ? 'باللهجة المصرية' : 'بالعربية الفصحى';
-      final pitchText = pitch < -1
-          ? 'بصوت تخين وعميق'
-          : pitch > 1
-              ? 'بصوت رفيع وخفيف'
-              : 'بصوت طبيعي';
-      final prompt =
-          'اتكلم $dialect، $pitchText، وبأسلوب $style. قول النص ده بس من غير أي كلام زيادة: $text';
-
-      final res = await http.post(
-        Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent'),
-        headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
-        body: jsonEncode({
-          'contents': [
-            {
-              'parts': [
-                {'text': prompt}
-              ]
-            }
-          ],
-          'generationConfig': {
-            'responseModalities': ['AUDIO'],
-            'speechConfig': {
-              'voiceConfig': {
-                'prebuiltVoiceConfig': {'voiceName': voice}
-              }
-            }
-          }
-        }),
-      );
-
-      if (res.statusCode == 429) {
-        throw Exception('خلصت حد النهاردة المجاني، جرب بكرة');
-      }
-      if (res.statusCode != 200) throw Exception(res.body);
-      final data = jsonDecode(res.body);
-      final b64 =
-          data['candidates'][0]['content']['parts'][0]['inlineData']['data'];
-      final wav = makeWav(base64Decode(b64));
-      setState(() => lastWav = wav);
-      await player.setPlaybackRate(speed);
-      await player.play(BytesSource(wav));
+      final audio = useEdge ? await edgeTts(text) : await geminiTts(text);
+      setState(() {
+        lastAudio = audio;
+        lastExt = useEdge ? 'mp3' : 'wav';
+        playing = true;
+      });
+      await player.play(BytesSource(audio));
+      await player.setPlaybackRate(useEdge ? 1 : speed);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -165,11 +259,24 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final voices = useEdge ? edgeVoices : geminiVoices;
     return Scaffold(
       appBar: AppBar(title: const Text('صوت عربي')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            ChoiceChip(
+                label: const Text('Gemini'),
+                selected: !useEdge,
+                onSelected: (_) => setState(() => useEdge = false)),
+            const SizedBox(width: 12),
+            ChoiceChip(
+                label: const Text('Edge، من غير حد يومي'),
+                selected: useEdge,
+                onSelected: (_) => setState(() => useEdge = true)),
+          ]),
+          const SizedBox(height: 16),
           TextField(
             controller: controller,
             maxLines: 5,
@@ -178,54 +285,67 @@ class _HomePageState extends State<HomePage> {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 16),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            ChoiceChip(
-                label: const Text('مصري'),
-                selected: egyptian,
-                onSelected: (_) => setState(() => egyptian = true)),
-            const SizedBox(width: 12),
-            ChoiceChip(
-                label: const Text('فصحى'),
-                selected: !egyptian,
-                onSelected: (_) => setState(() => egyptian = false)),
-          ]),
+          if (!useEdge) ...[
+            const SizedBox(height: 16),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              ChoiceChip(
+                  label: const Text('مصري'),
+                  selected: egyptian,
+                  onSelected: (_) => setState(() => egyptian = true)),
+              const SizedBox(width: 12),
+              ChoiceChip(
+                  label: const Text('فصحى'),
+                  selected: !egyptian,
+                  onSelected: (_) => setState(() => egyptian = false)),
+            ]),
+          ],
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
-            value: voice,
+            value: useEdge ? edgeVoice : geminiVoice,
             decoration: const InputDecoration(
                 labelText: 'الصوت', border: OutlineInputBorder()),
             items: voices.entries
                 .map((e) =>
                     DropdownMenuItem(value: e.key, child: Text(e.value)))
                 .toList(),
-            onChanged: (v) => setState(() => voice = v!),
+            onChanged: (v) => setState(() {
+              if (useEdge) {
+                edgeVoice = v!;
+              } else {
+                geminiVoice = v!;
+              }
+            }),
           ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            value: style,
-            decoration: const InputDecoration(
-                labelText: 'طريقة الكلام', border: OutlineInputBorder()),
-            items: styles
-                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                .toList(),
-            onChanged: (v) => setState(() => style = v!),
-          ),
+          if (!useEdge) ...[
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: style,
+              decoration: const InputDecoration(
+                  labelText: 'طريقة الكلام', border: OutlineInputBorder()),
+              items: styles
+                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                  .toList(),
+              onChanged: (v) => setState(() => style = v!),
+            ),
+          ],
           const SizedBox(height: 8),
-          Text('طبقة الصوت: ${pitch < -1 ? "تخين" : pitch > 1 ? "رفيع" : "طبيعي"}'),
+          Text('طبقة الصوت: ${pitch < -10 ? "تخين" : pitch > 10 ? "رفيع" : "طبيعي"} (${pitch.round()})'),
           Slider(
               value: pitch,
-              min: -5,
-              max: 5,
-              divisions: 10,
+              min: -50,
+              max: 50,
+              divisions: 20,
               onChanged: (v) => setState(() => pitch = v)),
-          Text('السرعة: ${speed.toStringAsFixed(1)}x'),
+          Text('السرعة: ${speed.toStringAsFixed(1)}x${playing ? "، بيتحكم وهو شغال" : ""}'),
           Slider(
               value: speed,
               min: 0.5,
               max: 1.5,
-              divisions: 10,
-              onChanged: (v) => setState(() => speed = v)),
+              divisions: 20,
+              onChanged: (v) {
+                setState(() => speed = v);
+                if (playing) player.setPlaybackRate(v);
+              }),
           const SizedBox(height: 16),
           ElevatedButton(
             onPressed: loading ? null : speak,
@@ -233,7 +353,7 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
-            onPressed: lastWav == null ? null : saveAudio,
+            onPressed: lastAudio == null ? null : saveAudio,
             icon: const Icon(Icons.download),
             label: const Text('حفظ الصوت على الجهاز'),
           ),
@@ -251,12 +371,14 @@ class _HomePageState extends State<HomePage> {
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                   IconButton(
                     icon: const Icon(Icons.play_arrow),
-                    onPressed: () => player.play(DeviceFileSource(file.path)),
+                    onPressed: () {
+                      setState(() => playing = true);
+                      player.play(DeviceFileSource(file.path));
+                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.share),
-                    onPressed: () =>
-                        Share.shareXFiles([XFile(file.path)]),
+                    onPressed: () => Share.shareXFiles([XFile(file.path)]),
                   ),
                   IconButton(
                     icon: const Icon(Icons.delete),
