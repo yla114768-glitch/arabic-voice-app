@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -20,17 +20,21 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Android project
+      - name: Create project
         run: |
-          cp lib/main.dart /tmp/main.dart
-          flutter create --project-name arabic_voice_app --platforms=android .
-          cp /tmp/main.dart lib/main.dart
-          flutter pub add flutter_tts
+          flutter create --project-name arabic_voice_app --org com.example temp_app
+          cp -r temp_app/android .
+          cp temp_app/pubspec.yaml .
+          mkdir -p lib
+          git checkout lib/main.dart
+
+      - name: Add packages
+        run: flutter pub add http audioplayers path_provider share_plus
 
       - name: Build APK
-        run: flutter build apk --release
+        run: flutter build apk --release --split-per-abi --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: arabic-voice-app
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: app-arm64
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
