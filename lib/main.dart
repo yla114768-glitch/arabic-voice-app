@@ -31,7 +31,7 @@ class _HomePageState extends State<HomePage> {
   bool egyptian = true;
   bool loading = false;
   bool playing = false;
-  double pitch = 0; // -50 تخين ، 50 رفيع
+  double pitch = 0;
   double speed = 1;
   Uint8List? lastAudio;
   String lastExt = 'wav';
@@ -143,6 +143,13 @@ class _HomePageState extends State<HomePage> {
     return makeWav(base64Decode(b64));
   }
 
+  String randomHex(int n) {
+    final r = Random.secure();
+    return List.generate(n, (_) => r.nextInt(16).toRadixString(16))
+        .join()
+        .toUpperCase();
+  }
+
   String uuid() {
     final r = Random();
     String h(int n) =>
@@ -161,13 +168,18 @@ class _HomePageState extends State<HomePage> {
 
   Future<Uint8List> edgeTts(String text) async {
     const token = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
-    final url = 'wss://speech.platform.bing.com/consumer/speech/synthesize/'
-        'readaloud/edge/v1?TrustedClientToken=$token'
-        '&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=1-143.0.3650.75';
+    final connId = uuid().replaceAll('-', '');
+    final url = 'wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1'
+        '?Ocp-Apim-Subscription-Key=$token'
+        '&ConnectionId=$connId'
+        '&Sec-MS-GEC=${secMsGec()}'
+        '&Sec-MS-GEC-Version=1-143.0.3650.75';
     final channel = IOWebSocketChannel.connect(Uri.parse(url), headers: {
       'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
       'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Cookie': 'muid=${randomHex(32)};',
     });
     final id = uuid().replaceAll('-', '');
     final date = DateTime.now().toUtc().toIso8601String();
